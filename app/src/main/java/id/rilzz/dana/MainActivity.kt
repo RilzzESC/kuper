@@ -4,12 +4,16 @@ import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
 import android.provider.Settings
+import android.provider.Settings.Secure
+import android.content.ComponentName
 import android.graphics.Color
-import android.graphics.Typeface
-import android.view.Gravity
-import android.view.View
+import android.os.Build
+import android.Manifest
+import android.content.pm.PackageManager
+import android.view.ViewGroup
 import android.widget.*
-import android.text.InputType
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -21,105 +25,88 @@ class MainActivity : Activity() {
     private lateinit var endpoint: EditText
     private lateinit var apiToken: EditText
     private lateinit var status: TextView
-    private lateinit var startButton: Button
-    private lateinit var stopButton: Button
     private val defaultEndpoint = "/api/notifications"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
-        refreshStatus()
+        requestNotificationPermissionIfNeeded()
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 36, 40, 32)
-            setBackgroundColor(Color.rgb(247, 249, 252))
-        }
-        fun label(value: String) {
-            root.addView(TextView(this).apply {
-                text = value; textSize = 13f; setTextColor(Color.rgb(75, 85, 99))
-                setPadding(0, 15, 0, 5)
-            })
-        }
-        fun input(hintValue: String, value: String, secret: Boolean = false): EditText {
-            return EditText(this).apply {
-                hint = hintValue; setText(value); setSingleLine(true)
-                textSize = 14f
-                if (secret) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                root.addView(this, LinearLayout.LayoutParams(-1, -2))
-            }
-        }
-        root.addView(TextView(this).apply {
-            text = "DANA LISTENER"; textSize = 25f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(20, 35, 65))
-        })
-        root.addView(TextView(this).apply {
-            text = "Penerus notifikasi DANA ke server"; textSize = 13f
-            setTextColor(Color.DKGRAY); setPadding(0, 4, 0, 14)
-        })
-
-        val statusCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(20, 18, 20, 18)
+            setPadding(32, 36, 32, 32)
             setBackgroundColor(Color.WHITE)
         }
-        status = TextView(this).apply { textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.DKGRAY) }
-        statusCard.addView(status)
-        statusCard.addView(TextView(this).apply {
-            text = "Layanan akan tetap memantau saat aplikasi ditutup selama izin Android aktif."
-            textSize = 12f; setTextColor(Color.GRAY); setPadding(0, 7, 0, 0)
+        fun label(value: String) {
+            layout.addView(TextView(this).apply {
+                text = value; textSize = 14f; setTextColor(Color.DKGRAY)
+                setPadding(0, 14, 0, 5)
+            })
+        }
+        fun input(hintText: String, value: String): EditText {
+            return EditText(this).apply {
+                hint = hintText; setSingleLine(true); setText(value)
+                layout.addView(this)
+            }
+        }
+
+        layout.addView(TextView(this).apply {
+            text = "DANA LISTENER"; textSize = 25f; setTextColor(Color.BLACK)
         })
-        root.addView(statusCard)
+        layout.addView(TextView(this).apply {
+            text = "Penerus notifikasi DANA ke server • Background mode"
+            textSize = 13f; setTextColor(Color.DKGRAY); setPadding(0, 4, 0, 12)
+        })
 
         label("SERVER BASE URL")
-        serverUrl = input("https://domain-server-anda", prefs.getString("server_url", "") ?: "")
+        serverUrl = input("https://domain-anda.com", prefs.getString("server_url", "") ?: "")
         label("API ENDPOINT")
         endpoint = input(defaultEndpoint, prefs.getString("endpoint", defaultEndpoint) ?: defaultEndpoint)
         label("API TOKEN")
-        apiToken = input("Token API", prefs.getString("api_token", "") ?: "", true)
+        apiToken = input("Bearer token value", prefs.getString("api_token", "") ?: "")
 
-        val saveButton = Button(this).apply { text = "SIMPAN KONFIGURASI"; setOnClickListener { saveConfig() } }
-        root.addView(saveButton)
-        val testButton = Button(this).apply { text = "TES KONEKSI SERVER"; setOnClickListener { if (saveConfig()) testConnection() } }
-        root.addView(testButton)
+        layout.addView(Button(this).apply {
+            text = "SIMPAN KONFIGURASI"
+            setOnClickListener { if (saveConfig()) Toast.makeText(this@MainActivity, "Konfigurasi disimpan", Toast.LENGTH_SHORT).show() }
+        })
+        layout.addView(Button(this).apply {
+            text = "TES KONEKSI SERVER"
+            setOnClickListener { if (saveConfig()) testConnection() }
+        })
 
-        val permissionButton = Button(this).apply {
+        status = TextView(this).apply {
+            textSize = 16f; setTextColor(Color.BLACK); setPadding(0, 22, 0, 16)
+        }
+        layout.addView(status)
+
+        layout.addView(Button(this).apply {
             text = "BUKA PENGATURAN NOTIFICATION ACCESS"
             setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-        }
-        root.addView(permissionButton)
-
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 18, 0, 4) }
-        startButton = Button(this).apply {
-            text = "▶ START"; setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(22, 145, 86))
-            setOnClickListener { startListener() }
-        }
-        stopButton = Button(this).apply {
-            text = "■ STOP"; setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(190, 55, 55))
-            setOnClickListener { stopListener() }
-        }
-        controls.addView(startButton, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
-        controls.addView(stopButton, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = 8 })
-        root.addView(controls)
-
-        root.addView(TextView(this).apply {
-            text = "Catatan: Android meminta izin Notification Access secara manual. Aktifkan akses untuk DANA Listener, lalu kembali dan tekan START."
-            textSize = 12f; setTextColor(Color.DKGRAY); setPadding(2, 14, 2, 0)
         })
-        setContentView(ScrollView(this).apply { addView(root) })
-    }
+        layout.addView(Button(this).apply {
+            text = "START — JALANKAN DI LATAR BELAKANG"
+            setOnClickListener { startListener() }
+        })
+        layout.addView(Button(this).apply {
+            text = "STOP — HENTIKAN LISTENER"
+            setOnClickListener { stopListener() }
+        })
+        layout.addView(TextView(this).apply {
+            text = "PENTING: Izinkan notifikasi aplikasi. Pada pengaturan baterai Tecno, pilih Unrestricted/Don't optimize dan izinkan Auto-start bila tersedia. Jangan gunakan Force stop jika ingin listener tetap bekerja."
+            textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, 18, 0, 0)
+        })
 
-    private fun hasNotificationAccess(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
-        return enabled.split(":").any { it.contains(packageName) }
+        setContentView(ScrollView(this).apply { addView(layout) })
+        refreshStatus()
     }
 
     private fun saveConfig(): Boolean {
         val base = serverUrl.text.toString().trim().trimEnd('/')
         val path = endpoint.text.toString().trim()
         val token = apiToken.text.toString().trim()
-        if (!base.startsWith("https://", true) || base.contains(" ") || path.isBlank() || !path.startsWith("/") || token.isBlank()) {
+        if (!base.startsWith("https://") || base.contains(" ") || path.isBlank() || !path.startsWith("/") || token.isBlank()) {
             Toast.makeText(this, "Periksa URL HTTPS, endpoint, dan token", Toast.LENGTH_LONG).show()
             return false
         }
@@ -135,46 +122,56 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             return
         }
-        prefs.edit().putBoolean("listener_enabled", true).apply()
+        prefs.edit().putBoolean(DanaNotificationService.KEY_RUNNING, true).apply()
+        ListenerNotification.show(this, "Mengaktifkan pemantauan notifikasi DANA…")
+        DanaNotificationService.requestSystemRebind(this)
         refreshStatus()
-        Toast.makeText(this, "DANA Listener aktif di latar belakang", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "START aktif. Listener berjalan melalui layanan Android.", Toast.LENGTH_LONG).show()
     }
 
     private fun stopListener() {
-        prefs.edit().putBoolean("listener_enabled", false).apply()
+        prefs.edit().putBoolean(DanaNotificationService.KEY_RUNNING, false).apply()
+        ListenerNotification.cancel(this)
         refreshStatus()
-        Toast.makeText(this, "Penerusan notifikasi dihentikan", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Listener dihentikan", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun hasNotificationAccess(): Boolean {
+        val enabled = Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+        val component = ComponentName(this, DanaNotificationService::class.java).flattenToString()
+        return enabled.split(":").any { it.equals(component, ignoreCase = true) }
     }
 
     private fun refreshStatus() {
-        val running = prefs.getBoolean("listener_enabled", false)
+        val running = prefs.getBoolean(DanaNotificationService.KEY_RUNNING, false)
         val access = hasNotificationAccess()
-        status.text = when {
-            running && access -> "● AKTIF — memantau notifikasi DANA"
-            running -> "● MENUNGGU — izin Notification Access belum aktif"
-            else -> "● STOP — layanan tidak meneruskan notifikasi"
+        status.text = "Status: ${if (running) "START aktif" else "STOP"}\nNotification Access: ${if (access) "Diizinkan" else "Belum diizinkan"}\nMode: ${if (running && access) "Pemantauan latar belakang" else "Belum memantau"}"
+    }
+
+    override fun onResume() { super.onResume(); if (::status.isInitialized) refreshStatus() }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7402)
         }
-        status.setTextColor(when { running && access -> Color.rgb(22, 145, 86); running -> Color.rgb(190, 120, 20); else -> Color.rgb(190, 55, 55) })
-        startButton.isEnabled = !running || !access
-        stopButton.isEnabled = running
     }
 
     private fun testConnection() {
         val base = prefs.getString("server_url", "") ?: ""
-        status.text = "Menguji koneksi server..."
+        status.text = "Status: Menghubungkan ke server…"
         executor.execute {
             var connection: HttpURLConnection? = null
             try {
-                connection = URL("$base/health").openConnection() as HttpURLConnection
-                connection.connectTimeout = 10000; connection.readTimeout = 10000
+                connection = (URL("$base/health").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10000; readTimeout = 10000; requestMethod = "GET"
+                }
                 val code = connection.responseCode
-                runOnUiThread { status.text = if (code in 200..299) "Server online (HTTP $code)" else "Server merespons (HTTP $code)" }
+                runOnUiThread { status.text = "Status: Server merespons HTTP $code\nNotification Access: ${if (hasNotificationAccess()) "Diizinkan" else "Belum diizinkan"}" }
             } catch (e: Exception) {
-                runOnUiThread { status.text = "Koneksi gagal: ${e.message}" }
+                runOnUiThread { status.text = "Status: Gagal terhubung - ${e.message}" }
             } finally { connection?.disconnect() }
         }
     }
 
-    override fun onResume() { super.onResume(); if (::status.isInitialized) refreshStatus() }
     override fun onDestroy() { executor.shutdown(); super.onDestroy() }
 }

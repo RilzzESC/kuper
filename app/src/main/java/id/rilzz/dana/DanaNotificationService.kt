@@ -1,230 +1,90 @@
-
 package id.rilzz.dana
 
+import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.app.Notification
 import android.util.Log
-
-import org.json.JSONObject
-
-import java.net.URL
-import java.net.HttpURLConnection
+import androidx.work.Data
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import java.time.Instant
-import java.util.concurrent.Executors
 
 class DanaNotificationService : NotificationListenerService() {
-
     companion object {
         private const val TAG = "DanaNotification"
         private const val PREFS_NAME = "dana_config"
+        const val KEY_RUNNING = "listener_running"
 
-        private const val DEFAULT_ENDPOINT = "/api/notifications"
-
-        private const val CONNECT_TIMEOUT = 15000
-        private const val READ_TIMEOUT = 15000
+        fun requestSystemRebind(context: android.content.Context) {
+            try {
+                NotificationListenerService.requestRebind(ComponentName(context, DanaNotificationService::class.java))
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal meminta Android menghubungkan ulang listener", e)
+            }
+        }
     }
-
-    // Background executor
-    private val executor = Executors.newSingleThreadExecutor()
 
     override fun onCreate() {
         super.onCreate()
-        Log.d(TAG, "Notification Listener started")
+        Log.i(TAG, "Notification listener service dibuat")
     }
 
-    // Called whenever Android receives a notification
-    override fun onNotificationPosted(
-        sbn: StatusBarNotification
-    ) {
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        Log.i(TAG, "Notification access terhubung")
+        if (isEnabled()) {
+            ListenerNotification.show(this, "Memantau notifikasi DANA di latar belakang")
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        Log.w(TAG, "Notification listener terputus; meminta Android menghubungkan ulang")
+        if (isEnabled()) {
+            ListenerNotification.show(this, "Koneksi listener terputus. Android diminta menghubungkan ulang.")
+            requestSystemRebind(this)
+        }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
         super.onNotificationPosted(sbn)
 
+        if (!isEnabled()) return
+        // Jangan meneruskan notifikasi aplikasi lain.
+        if (sbn.packageName != "id.dana") return
+
         try {
-            // Hanya teruskan notifikasi dari aplikasi resmi DANA.
-            if (sbn.packageName != "id.dana") return
-
-            val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            if (!prefs.getBoolean("listener_enabled", false)) return
-
-            val notification = sbn.notification
-            val extras = notification.extras
-
-            // Read notification content
-            val title = extras
-                .getCharSequence(Notification.EXTRA_TITLE)
-                ?.toString()
-                .orEmpty()
-
+            val extras = sbn.notification.extras
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val body = (
                 extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
                     ?: extras.getCharSequence(Notification.EXTRA_TEXT)
                 )?.toString().orEmpty()
 
-            // Ignore empty notifications
-            if (title.isBlank() && body.isBlank()) {
-                return
-            }
+            if (title.isBlank() && body.isBlank()) return
 
-            // Read configuration
-            val baseUrl = prefs
-                .getString("server_url", "")
-                .orEmpty()
-                .trim()
+            val payload = Data.Builder()
+                .putString("package_name", sbn.packageName)
+                .putString("notification_key", sbn.key)
+                .putString("title", title)
+                .putString("text", body)
+                .putString("posted_at", Instant.ofEpochMilli(sbn.postTime).toString())
+                .build()
 
-            val endpoint = prefs
-                .getString(
-                    "endpoint",
-                    DEFAULT_ENDPOINT
-                )
-                .orEmpty()
-                .trim()
+            val request = OneTimeWorkRequestBuilder<SendDanaNotificationWorker>()
+                .setInputData(payload)
+                .build()
 
-            val token = prefs
-                .getString("api_token", "")
-                .orEmpty()
-                .trim()
-
-            // Validate configuration
-            if (
-                !baseUrl.startsWith(
-                    "https://",
-                    ignoreCase = true
-                ) ||
-                endpoint.isBlank() ||
-                !endpoint.startsWith("/") ||
-                token.isBlank()
-            ) {
-                Log.w(TAG, "Server configuration incomplete")
-                return
-            }
-
-            val fullUrl = baseUrl.trimEnd('/') + endpoint
-
-            // Build JSON payload
-            val payload = JSONObject().apply {
-                put("source", "dana")
-                put("package_name", sbn.packageName)
-                put("notification_key", sbn.key)
-                put("title", title)
-                put("text", body)
-                put(
-                    "posted_at",
-                    Instant.ofEpochMilli(sbn.postTime).toString()
-                )
-            }.toString()
-
-            Log.d(TAG, "Notification detected: ${sbn.packageName}")
-
-            // Send asynchronously
-            executor.execute {
-                sendToApi(
-                    fullUrl,
-                    token,
-                    payload
-                )
-            }
-
+            WorkManager.getInstance(applicationContext).enqueue(request)
+            ListenerNotification.show(this, "DANA terdeteksi. Menyiapkan pengiriman ke server…")
+            Log.i(TAG, "Notifikasi DANA masuk antrean pengiriman")
         } catch (e: Exception) {
-            Log.e(TAG, "Notification processing error", e)
+            Log.e(TAG, "Gagal memasukkan notifikasi ke antrean", e)
+            ListenerNotification.show(this, "Gagal memproses notifikasi. Periksa log aplikasi.")
         }
     }
 
-    // Send notification to Python API
-    private fun sendToApi(
-        fullUrl: String,
-        token: String,
-        payload: String
-    ) {
-        var connection: HttpURLConnection? = null
-
-        try {
-            Log.d(TAG, "Sending notification to server")
-
-            connection = URL(fullUrl).openConnection()
-                as HttpURLConnection
-
-            connection.requestMethod = "POST"
-
-            connection.connectTimeout = CONNECT_TIMEOUT
-            connection.readTimeout = READ_TIMEOUT
-
-            connection.doOutput = true
-            connection.useCaches = false
-
-            connection.setRequestProperty(
-                "Content-Type",
-                "application/json; charset=utf-8"
-            )
-
-            connection.setRequestProperty(
-                "Accept",
-                "application/json"
-            )
-
-            connection.setRequestProperty(
-                "Authorization",
-                "Bearer $token"
-            )
-
-            // Write JSON request
-            connection.outputStream.use { output ->
-                output.write(
-                    payload.toByteArray(Charsets.UTF_8)
-                )
-                output.flush()
-            }
-
-            // Read HTTP response
-            val responseCode = connection.responseCode
-
-            val responseStream =
-                if (responseCode in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream
-                }
-
-            val response = responseStream
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
-
-            if (responseCode in 200..299) {
-                Log.i(
-                    TAG,
-                    "Notification sent successfully. HTTP $responseCode"
-                )
-            } else {
-                Log.e(
-                    TAG,
-                    "Server rejected request. HTTP $responseCode: $response"
-                )
-            }
-
-        } catch (e: Exception) {
-            Log.e(
-                TAG,
-                "API connection failed: ${e.message}",
-                e
-            )
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
-    override fun onListenerConnected() {
-        super.onListenerConnected()
-        Log.i(TAG, "Notification access connected")
-    }
-
-    override fun onListenerDisconnected() {
-        super.onListenerDisconnected()
-        Log.w(TAG, "Notification access disconnected")
-    }
-
-    override fun onDestroy() {
-        executor.shutdown()
-        Log.d(TAG, "Notification Listener stopped")
-        super.onDestroy()
-    }
+    private fun isEnabled(): Boolean = getSharedPreferences("dana_config", MODE_PRIVATE)
+        .getBoolean(KEY_RUNNING, false)
 }
