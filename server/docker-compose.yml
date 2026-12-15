@@ -1,0 +1,16 @@
+
+services:
+  dana-api:
+    build: .
+    container_name: dana-listener-api
+    ports:
+      - "8000:8000"
+    environment:
+      DANA_API_TOKEN: ${DANA_API_TOKEN}
+      DB_PATH: /data/notifications.db
+    volumes:
+      - dana_data:/data
+    restart: unless-stopped
+
+volumes:
+  dana_data:
