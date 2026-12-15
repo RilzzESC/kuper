@@ -1,0 +1,94 @@
+
+name: DANA Notification Listener APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
+    steps:
+      # Checkout
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # Java 17
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Android SDK - use preinstalled SDK
+      - name: Configure Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls -la "$ANDROID_HOME"
+          ls -la "$ANDROID_HOME/cmdline-tools"
+
+      # Accept licenses
+      - name: Accept Android Licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      # Install SDK packages
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      # Install Gradle 8.9
+      - name: Install Gradle
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+          wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          sudo unzip -q gradle-8.9-bin.zip -d /opt
+          echo "/opt/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      # Check project
+      - name: Check Project
+        run: |
+          java -version
+          gradle --version
+          ls -la
+          ls -la app
+
+      # Build
+      - name: Build APK
+        run: |
+          gradle --no-daemon clean :app:assembleDebug
+
+      # Verify
+      - name: Verify APK
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "APK not found"
+            exit 1
+          fi
+          ls -lh "$APK"
+
+      # Upload
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DANA-Notification-Listener
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
